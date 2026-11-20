@@ -4,7 +4,7 @@
 
 固件本身负责平台初始化与引导，操作系统内的硬件支持取决于内核与驱动。镜像同时内置 Vendor 与 Mainline 两套设备树：Vendor 面向 Rockchip SDK 6.1 内核，Mainline 面向上游 6.10 及以上内核，默认使用 Mainline。可在 UEFI Setup 的 ACPI / Device Tree 页面切换，详见下文设备树选择一节。
 
-详细的部署流程请参考文章[给鲁班猫 4 移植一个 UEFI 进来有多享受](https://posts.orionisli.cn/2025/12/16/RK3588S移植UEFI实战指北/)。
+详细的部署流程请参考文章[给鲁班猫 4 移植一个 UEFI 进来有多享受](https://posts.orionisli.com/2025/12/16/RK3588S移植UEFI实战指北/)。
 
 ## 分支说明
 
