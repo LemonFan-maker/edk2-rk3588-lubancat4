@@ -10,6 +10,7 @@ function _help(){
     echo "  -d, --device DEV            Build for DEV, or 'all'."
     echo "  -r, --release MODE          Release mode for building, default is 'DEBUG', 'RELEASE' alternatively."
     echo "  -t, --toolchain TOOLCHAIN   Set toolchain, default is 'GCC'."
+    echo "  -o, --outdir DIR            Output directory for build artifacts, default is current directory."
     echo "  --open-tfa ENABLE           Use open-source TF-A submodule. Default: ${OPEN_TFA}"
     echo "  -C, --clean                 Clean workspace and output."
     echo "  -D, --distclean             Clean up all files that are not in repo."
@@ -22,15 +23,21 @@ function _help(){
 
 function _error() { echo "${@}" >&2; exit 1; }
 
+function _cc_supports_flag() {
+    local CC="$1"
+    local FLAG="$2"
+    echo "" | "${CC}" -x c "${FLAG}" -c - -o /dev/null 2>/dev/null
+}
+
 function _build_idblock() {
     echo " => Building idblock.bin"
-    pushd ${WORKSPACE}
+    pushd "${WORKSPACE}"
 
     FLASHFILES="FlashHead.bin FlashData.bin FlashBoot.bin"
     rm -f rk35*_spl_loader_*.bin idblock.bin rk35*_ddr_*.bin rk35*_usbplug*.bin UsbHead.bin ${FLASHFILES}
 
-    DDRBIN_RKBIN=$(grep '^FlashData' ${ROOTDIR}/misc/rkbin/RKBOOT/${MINIALL_INI} | cut -d = -f 2-)
-    SPL_RKBIN=$(grep '^FlashBoot' ${ROOTDIR}/misc/rkbin/RKBOOT/${MINIALL_INI} | cut -d = -f 2-)
+    DDRBIN_RKBIN=$(grep '^FlashData' "${ROOTDIR}/misc/rkbin/RKBOOT/${MINIALL_INI}" | cut -d = -f 2-)
+    SPL_RKBIN=$(grep '^FlashBoot' "${ROOTDIR}/misc/rkbin/RKBOOT/${MINIALL_INI}" | cut -d = -f 2-)
 
     DDRBIN="${ROOTDIR}/misc/rkbin/${DDRBIN_RKBIN}"
 
@@ -42,39 +49,62 @@ function _build_idblock() {
     SPL="${ROOTDIR}/misc/rk3588_spl_v1.12.bin"
 
     # Create idblock.bin
-    ${ROOTDIR}/misc/tools/${MACHINE_TYPE}/mkimage -n rk3588 -T rksd -d ${DDRBIN}:${SPL} idblock.bin
+    "${ROOTDIR}/misc/tools/${MACHINE_TYPE}/mkimage" -n rk3588 -T rksd -d "${DDRBIN}:${SPL}" idblock.bin
 
     popd
     echo " => idblock.bin build done"
 }
 
+function _build_miniloader() {
+    local BOOT_MERGER="${ROOTDIR}/misc/rkbin/tools/boot_merger"
+    local SPL="${ROOTDIR}/misc/rk3588_spl_v1.12.bin"
+    local MERGER_INI="${WORKSPACE}/${MINIALL_INI%.ini}_uefi.ini"
+
+    if [ "${MACHINE_TYPE}" != "x86_64" ] || [ ! -x "${BOOT_MERGER}" ]; then
+        echo " => Skipping MiniLoaderAll.bin (boot_merger requires x86_64 host)"
+        return 0
+    fi
+
+    echo " => Building MiniLoaderAll.bin"
+    rm -f "${WORKSPACE}/MiniLoaderAll.bin" "${MERGER_INI}"
+
+    sed -e "s|^FlashBoot=.*|FlashBoot=${SPL}|" \
+        -e "s|^PATH=.*|PATH=${WORKSPACE}/MiniLoaderAll.bin|" \
+        "${ROOTDIR}/misc/rkbin/RKBOOT/${MINIALL_INI}" > "${MERGER_INI}"
+
+    pushd "${ROOTDIR}/misc/rkbin"
+    "${BOOT_MERGER}" "${MERGER_INI}"
+    popd
+    echo " => MiniLoaderAll.bin build done"
+}
+
 function _build_fit() {
     echo " => Building FIT"
-    pushd ${WORKSPACE}
+    pushd "${WORKSPACE}"
 
-    BL31_RKBIN=$(grep '^PATH=.*_bl31_' ${ROOTDIR}/misc/rkbin/RKTRUST/${TRUST_INI} | cut -d = -f 2-)
-    BL32_RKBIN=$(grep '^PATH=.*_bl32_' ${ROOTDIR}/misc/rkbin/RKTRUST/${TRUST_INI} | cut -d = -f 2-)
+    BL31_RKBIN=$(grep '^PATH=.*_bl31_' "${ROOTDIR}/misc/rkbin/RKTRUST/${TRUST_INI}" | cut -d = -f 2-)
+    BL32_RKBIN=$(grep '^PATH=.*_bl32_' "${ROOTDIR}/misc/rkbin/RKTRUST/${TRUST_INI}" | cut -d = -f 2-)
 
     BL31="${ROOTDIR}/misc/rkbin/${BL31_RKBIN}"
     BL32="${ROOTDIR}/misc/rkbin/${BL32_RKBIN}"
 
-    if [ ${OPEN_TFA} == 1 ]; then
-        BL31="${ROOTDIR}/arm-trusted-firmware/build/${TFA_PLAT}/${RELEASE_TYPE,,}/bl31/bl31.elf"
+    if [ "${OPEN_TFA}" == 1 ]; then
+        BL31="${WORKSPACE}/tfa/${TFA_PLAT}/${RELEASE_TYPE,,}/bl31/bl31.elf"
     fi
 
-    rm -f bl31_0x*.bin ${WORKSPACE}/BL33_AP_UEFI.Fv ${SOC_L}_${DEVICE}_EFI.its
+    rm -f bl31_0x*.bin "${WORKSPACE}/BL33_AP_UEFI.Fv" "${SOC_L}_${DEVICE}_EFI.its"
 
-    ${ROOTDIR}/misc/extractbl31.py ${BL31}
+    "${ROOTDIR}/misc/extractbl31.py" "${BL31}"
     if [ ! -f bl31_0x000f0000.bin ]; then
         # Not used but FIT expects it.
         touch bl31_0x000f0000.bin
     fi
 
-    cp ${BL32} ${WORKSPACE}/bl32.bin
-    cp ${ROOTDIR}/misc/${SOC_L}_spl.dtb ${WORKSPACE}/${DEVICE}.dtb
-    cp ${WORKSPACE}/Build/${PLATFORM_NAME}/${RELEASE_TYPE}_${TOOLCHAIN}/FV/BL33_AP_UEFI.Fv ${WORKSPACE}/
-    cat ${ROOTDIR}/misc/uefi_${SOC_L}.its | sed "s,@DEVICE@,${DEVICE},g" > ${SOC_L}_${DEVICE}_EFI.its
-    ${ROOTDIR}/misc/tools/${MACHINE_TYPE}/mkimage -f ${SOC_L}_${DEVICE}_EFI.its -E ${DEVICE}_EFI.itb
+    cp "${BL32}" "${WORKSPACE}/bl32.bin"
+    cp "${ROOTDIR}/misc/${SOC_L}_spl.dtb" "${WORKSPACE}/${DEVICE}.dtb"
+    cp "${WORKSPACE}/Build/${PLATFORM_NAME}/${RELEASE_TYPE}_${TOOLCHAIN}/FV/BL33_AP_UEFI.Fv" "${WORKSPACE}/"
+    sed "s,@DEVICE@,${DEVICE},g" "${ROOTDIR}/misc/uefi_${SOC_L}.its" > "${SOC_L}_${DEVICE}_EFI.its"
+    "${ROOTDIR}/misc/tools/${MACHINE_TYPE}/mkimage" -f "${SOC_L}_${DEVICE}_EFI.its" -E "${DEVICE}_EFI.itb"
 
     popd
     echo " => FIT build done"
@@ -82,18 +112,25 @@ function _build_fit() {
 
 function _pack_image() {
     _build_idblock
+    _build_miniloader
     _build_fit
 
     echo " => Building 8MB NOR FLASH IMAGE"
-    cp ${WORKSPACE}/Build/${PLATFORM_NAME}/${RELEASE_TYPE}_${TOOLCHAIN}/FV/NOR_FLASH_IMAGE.fd ${WORKSPACE}/RK3588_NOR_FLASH.img
+    cp "${WORKSPACE}/Build/${PLATFORM_NAME}/${RELEASE_TYPE}_${TOOLCHAIN}/FV/NOR_FLASH_IMAGE.fd" "${WORKSPACE}/RK3588_NOR_FLASH.img"
 
     # GPT at 0x0, size:0x4400
-    dd if=${ROOTDIR}/misc/rk3588_spi_nor_gpt.img of=${WORKSPACE}/RK3588_NOR_FLASH.img
+    dd if="${ROOTDIR}/misc/rk3588_spi_nor_gpt.img" of="${WORKSPACE}/RK3588_NOR_FLASH.img"
     # idblock at 0x8000
-    dd if=${WORKSPACE}/idblock.bin of=${WORKSPACE}/RK3588_NOR_FLASH.img bs=1K seek=32
-    # FIT Image at 0x100000
-    dd if=${WORKSPACE}/${DEVICE}_EFI.itb of=${WORKSPACE}/RK3588_NOR_FLASH.img bs=1K seek=1024
-    cp ${WORKSPACE}/RK3588_NOR_FLASH.img ${ROOTDIR}/
+    dd if="${WORKSPACE}/idblock.bin" of="${WORKSPACE}/RK3588_NOR_FLASH.img" bs=1K seek=32
+    # FIT Image at 0x100000 (intentionally stops before 0x7C0000 to preserve NVRAM on updates)
+    dd if="${WORKSPACE}/${DEVICE}_EFI.itb" of="${WORKSPACE}/RK3588_NOR_FLASH.img" bs=1K seek=1024
+
+    cp "${WORKSPACE}/RK3588_NOR_FLASH.img" "${OUTDIR}/"
+    cp "${WORKSPACE}/${DEVICE}_EFI.itb" "${OUTDIR}/"
+    cp "${WORKSPACE}/idblock.bin" "${OUTDIR}/"
+    if [ -f "${WORKSPACE}/MiniLoaderAll.bin" ]; then
+        cp "${WORKSPACE}/MiniLoaderAll.bin" "${OUTDIR}/"
+    fi
 }
 
 function _build(){
@@ -112,21 +149,27 @@ function _build(){
     fi
     typeset -l SOC_L="$SOC"
 
-    rm -f "${OUTDIR}/RK35*_NOR_FLASH.img"
+    rm -f "${OUTDIR}"/RK35*_NOR_FLASH.img "${OUTDIR}/${DEVICE}_EFI.itb" "${OUTDIR}/idblock.bin" "${OUTDIR}/MiniLoaderAll.bin"
 
     #
     # Build TF-A
     #
-    if [ ${OPEN_TFA} == 1 ]; then
+    if [ "${OPEN_TFA}" == 1 ]; then
         pushd arm-trusted-firmware
 
-        if [ ${RELEASE_TYPE} == "DEBUG" ]; then
+        if [ "${RELEASE_TYPE}" == "DEBUG" ]; then
             DEBUG=1
         else
             DEBUG=0
         fi
 
-        make PLAT=${TFA_PLAT} DEBUG=${DEBUG} all CFLAGS="-Wno-error=unterminated-string-initialization" ${TFA_FLAGS}
+        local TFA_CC="${CROSS_COMPILE}gcc"
+        local TFA_CFLAGS_ARG=()
+        if _cc_supports_flag "${TFA_CC}" "-Wno-error=unterminated-string-initialization"; then
+            TFA_CFLAGS_ARG=(CFLAGS="-Wno-error=unterminated-string-initialization")
+        fi
+
+        make PLAT="${TFA_PLAT}" DEBUG="${DEBUG}" BUILD_BASE="${WORKSPACE}/tfa" all "${TFA_CFLAGS_ARG[@]}" ${TFA_FLAGS}
 
         popd
     fi
@@ -140,7 +183,20 @@ function _build(){
     export CLANG38_AARCH64_PREFIX="${CROSS_COMPILE}"
     export PACKAGES_PATH="${ROOTDIR}/edk2:${ROOTDIR}/edk2-rockchip:${ROOTDIR}/devicetree:${ROOTDIR}/edk2-non-osi:${ROOTDIR}/edk2-platforms:${ROOTDIR}"
 
-    make -C "${ROOTDIR}/edk2/BaseTools" EXTRA_OPTFLAGS="-std=gnu17 -Wno-error=unused-but-set-variable"
+    local BASETOOLS_OPTFLAGS=""
+    if _cc_supports_flag gcc "-std=gnu17"; then
+        BASETOOLS_OPTFLAGS="${BASETOOLS_OPTFLAGS} -std=gnu17"
+    fi
+    if _cc_supports_flag gcc "-Wno-error=unused-but-set-variable"; then
+        BASETOOLS_OPTFLAGS="${BASETOOLS_OPTFLAGS} -Wno-error=unused-but-set-variable"
+    fi
+
+    local BASETOOLS_ARGS=()
+    if [ -n "${BASETOOLS_OPTFLAGS}" ]; then
+        BASETOOLS_ARGS=(EXTRA_OPTFLAGS="${BASETOOLS_OPTFLAGS# }")
+    fi
+
+    make -C "${ROOTDIR}/edk2/BaseTools" "${BASETOOLS_ARGS[@]}"
     source "${ROOTDIR}/edk2/edksetup.sh"
 
     build \
@@ -162,10 +218,10 @@ function _build(){
     #
     _pack_image
 
-    echo "Build done: RK3588_NOR_FLASH.img"
+    echo "Build done: ${OUTDIR}/RK3588_NOR_FLASH.img"
 }
 
-function _clean() { rm --one-file-system --recursive --force "${OUTDIR}"/workspace "${OUTDIR}"/RK3588_*.img; }
+function _clean() { rm --one-file-system --recursive --force "${OUTDIR}"/workspace "${OUTDIR}"/RK3588_*.img "${OUTDIR}"/*_EFI.itb "${OUTDIR}/idblock.bin" "${OUTDIR}/MiniLoaderAll.bin"; }
 function _distclean() { if [ -d .git ]; then git clean -xdf; else _clean; fi; }
 
 #
@@ -186,13 +242,14 @@ OUTDIR="${PWD}"
 #
 # Get options
 #
-OPTS=$(getopt -o "d:r:t:CDh" -l "device:,release:,toolchain:,open-tfa:,tfa-flags:,edk2-flags:,clean,distclean,help" -n build.sh -- "${@}") || _help $?
+OPTS=$(getopt -o "d:r:t:o:CDh" -l "device:,release:,toolchain:,outdir:,open-tfa:,tfa-flags:,edk2-flags:,clean,distclean,help" -n build.sh -- "${@}") || _help $?
 eval set -- "${OPTS}"
 while true; do
     case "${1}" in
         -d|--device) DEVICE="${2}"; shift 2 ;;
         -r|--release) RELEASE_TYPE="${2}"; shift 2 ;;
         -t|--toolchain) TOOLCHAIN="${2}"; shift 2 ;;
+        -o|--outdir) OUTDIR="${2}"; shift 2 ;;
         --open-tfa) OPEN_TFA="${2}"; shift 2 ;;
         --tfa-flags) TFA_FLAGS="${2}"; shift 2 ;;
         --edk2-flags) EDK2_FLAGS="${2}"; shift 2 ;;
@@ -207,6 +264,10 @@ if [[ -n "${@}" ]]; then
     echo "Invalid additional arguments '${@}'"
     _help 1
 fi
+
+OUTDIR="$(realpath -m "${OUTDIR}")"
+ROOTDIR="$(realpath "$(dirname "$0")")"
+cd "${ROOTDIR}" || exit 1
 
 if "${DISTCLEAN}"; then _distclean; exit "$?"; fi
 if "${CLEAN}"; then _clean; exit "$?"; fi
@@ -233,10 +294,7 @@ fi
 GIT_COMMIT="$(git describe --tags --always)" || GIT_COMMIT="unknown"
 
 export WORKSPACE="${OUTDIR}/workspace"
-[ -d "${WORKSPACE}" ] || mkdir "${WORKSPACE}"
-
-ROOTDIR="$(realpath "$(dirname "$0")")"
-cd "${ROOTDIR}" || exit 1
+mkdir -p "${OUTDIR}" "${WORKSPACE}"
 
 # Exit on first error
 set -e
