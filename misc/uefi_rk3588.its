@@ -16,7 +16,8 @@
 			data = /incbin/("./BL33_AP_UEFI.Fv");
 			type = "standalone";
 			arch = "arm64";
-			os = "EDK2";
+			/* Keep os = "U-Boot" so Rockchip v1.12 SPL appends FDT and records OP-TEE for BL31. */
+			os = "U-Boot";
 			compression = "none";
 			load = <0x00200000>;
 			hash {
