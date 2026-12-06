@@ -13,7 +13,7 @@
 | 分支 | 用途 | 与另一分支的差异 |
 | :--- | :--- | :--- |
 | master | 主分支，常规 UEFI 固件，CI 构建与发布以此为准 | 不包含 XNU/AMP Wi-Fi 专用改动 |
-| amp-wifi | 面向 HakiOS/XNU 的 AMP Wi-Fi 开发分支 | 截至 2026 年 11 月 12 日比 master 多一个 Mali-G610 预初始化提交 |
+| amp-wifi | 面向 HakiOS/XNU 的 AMP Wi-Fi 开发分支 | 基于最新 master 额外包含 1 个 Mali-G610 预初始化提交 |
 
 amp-wifi 以 master 为基础，额外改动是在 ExitBootServices 前完成 Mali-G610 的上电、选频与复位释放。XNU 的 g610 驱动要求交接时 GPU 区块已经上电，否则读取关闭区块的寄存器会挂起总线，因此这项改动暂未合入 master。
 
@@ -23,13 +23,16 @@ amp-wifi 以 master 为基础，额外改动是在 ExitBootServices 前完成 Ma
 
 | 模块 | 状态 | 详细信息 |
 | :--- | :--- | :--- |
-| SoC | 匹配 | Rockchip RK3588S |
+| SoC | 匹配 | Rockchip RK3588S，Linux 下 CPU 调频（policy0–policy6）正常 |
 | 内存 | 正常 | 识别并使用全部 16GB LPDDR4X，四通道 |
 | PMIC | 稳定 | RK806/RK860x 电压轨配置与 DTS 一致，启动稳定 |
 | 存储 | 正常 | eMMC 与 TF 卡 (SDHCI) 驱动工作正常 |
-| 网络 | 正常 | GMAC1 (RTL8211F) 千兆以太网，TX Delay 已修正 |
+| 显示 | 正常 | UEFI 阶段 HDMI 与启动 Logo 输出正常 |
+| 网络 | 部分正常 | GMAC1 (RTL8211F) 百兆传输稳定，千兆链路震荡问题仍在排查 |
 | USB | 正常 | USB 2.0 与 USB 3.0 Host 接口供电和驱动正常 |
-| I2C/RTC | 修复 | 解决 I2C Timeout 报错，HYM8563 RTC 时钟总线修正至 I2C0 |
+| PCIe / mini-PCIe | 正常 | PCIe 链路连接正常，mini-PCIe Wi-Fi 网卡模块可用 |
+| I2C/RTC | 正常 | 解决 I2C Timeout 报错，HYM8563 RTC 时钟总线修正至 I2C0 |
+| TF-A / OP-TEE | 正常 | 默认 `--open-tfa 0`（Rockchip BL31 v1.47 + BL32 v1.17），支持 OP-TEE 与 DMC 变频 |
 | 设备树 | 双 DTB | Vendor 与 Mainline 同时打包，Setup 可切换，默认 Mainline |
 | GPU | 预初始化 | 仅 amp-wifi 分支：ExitBootServices 前完成 Mali-G610 上电、选频与复位释放 |
 | 温控与风扇 | 启用 | TSADC 通道 0 与 PWM0 组成 ACPI 闭环，四档调速，95 摄氏度关机 |
@@ -37,7 +40,7 @@ amp-wifi 以 master 为基础，额外改动是在 ExitBootServices 前完成 Ma
 
 ## 编译环境准备
 
-需要一个支持 AArch64 交叉编译的 Linux 环境，Arch Linux、Ubuntu 22.04,24.04,26.04等均可，`build.sh` 会为 TF-A 与 BaseTools 追加必要的兼容参数。
+需要一个支持 AArch64 交叉编译的 Linux 环境，Arch Linux、Ubuntu 22.04、24.04、26.04 等均可，`build.sh` 会自动探测编译器选项并追加 TF-A 与 BaseTools 兼容参数，我们在测试的时候兼容鲁班猫的 BSP GCC 10.3 以及 Arch Linux 的 GCC 16 工具链，若出现编译问题请及时提 Issue。
 
 ### 安装依赖
 
@@ -71,20 +74,26 @@ git submodule update --init --recursive
 
 ## 固件编译指南
 
-使用仓库自带的 `build.sh` 脚本进行编译，设备标识符为 `lbc-4`。
+使用仓库自带的 `build.sh` 脚本进行编译，设备标识符为 `lbc-4`。脚本默认使用 `--open-tfa 0`（基于 `misc/rkbin` 的 Rockchip BL31 v1.47 与 OP-TEE BL32 v1.17，可在 Linux 下完整启用 OP-TEE 与 DMC 内存调频，若设置为 1，则默认LPDDR4X内存为2112MHz，运行在最高频率底下）。
 
 ```bash
-# 编译 DEBUG 版本，推荐用于首次测试和调试
+# 编译 DEBUG 版本（默认 --open-tfa 0），推荐用于首次测试和调试
 ./build.sh -d lbc-4 -r DEBUG
 
 # 编译 RELEASE 版本，体积更小
 ./build.sh -d lbc-4 -r RELEASE
+
+# 可选：指定树外输出目录，或切换为全开源 TF-A（当前缺少 OP-TEE 与 DMC 变频支持）
+./build.sh -d lbc-4 -r RELEASE -o /path/to/outdir --open-tfa 1
 ```
 
-编译成功后，完整的固件镜像会生成在仓库根目录：
+编译成功后，构建产物会输出到 `-o` 指定的目录（默认当前仓库根目录）：
 
 ```text
-RK3588_NOR_FLASH.img
+RK3588_NOR_FLASH.img   # 完整 8MB 固件镜像（含 GPT、idblock 与 FIT）
+lbc-4_EFI.itb          # FIT 镜像（位于 0x100000 偏移，可单独升级以保留 NVRAM）
+idblock.bin            # DDR + rk3588_spl_v1.12.bin 引导块
+MiniLoaderAll.bin      # USB MaskROM Loader（仅在 x86_64 主机上自动生成）
 ```
 
 ## 设备树选择
@@ -113,16 +122,20 @@ RK3588_NOR_FLASH.img
 如果选择通过 USB 线刷入 `RK3588_NOR_FLASH.img`：
 
 1. 按住 MaskROM 键上电，进入 MaskROM 模式。
-2. 先下载官方 Loader 文件，再进行后续写入：
+2. 下载 `MiniLoaderAll.bin` Loader 文件，再进行后续写入（`x86_64` 主机编译时会自动在输出目录生成该文件）：
 
 ```bash
 sudo rkdeveloptool db MiniLoaderAll.bin
 ```
 
-3. 烧录固件：
+3. 烧录完整固件，或仅更新 `lbc-4_EFI.itb`：
 
 ```bash
+# 全量写入（会重置 0x7C0000 处的 UEFI NVRAM 变量区）
 sudo rkdeveloptool wl 0 RK3588_NOR_FLASH.img
+
+# 若已刷入过本固件，仅升级 FIT 镜像以保留当前 UEFI 启动项与变量：
+sudo rkdeveloptool wl 0x800 lbc-4_EFI.itb
 ```
 
 ### 状态锁定警告
@@ -154,29 +167,12 @@ sudo dd if=RK3588_NOR_FLASH.img of=/dev/sda bs=1M status=progress conv=fsync
 console=ttyS2 1500000n8 earlycon=uart8250,mmio32,0xfeb50000 acpi=force
 ```
 
-## 验证状态与待办事项
+## 已知问题与待办事项
 
-固件已能启动并加载核心驱动，以下功能尚未在操作系统环境下完成全部验证，或仍存在已知问题。
+### 待办与待排查项
 
-### 核心功能验证状态
-
-| 功能模块 | 配置状态 | 实际验证状态 | 待办事项与备注 |
-| :--- | :--- | :--- | :--- |
-| 引导启动 | 启用 | 正常 | 操作系统可以正常加载 |
-| Ethernet | 启用 | 待测试 | 驱动已加载，MAC 地址已获取，尚未进行网络数据传输测试 |
-| mini-PCIE | 启用 | 正常 | PCIe 链路已连接，已测试 Wi-Fi 网卡模块 |
-| USB 2.0/3.0 | 启用 | 正常 | 已验证键盘输入与 U 盘枚举，仍需测试所有 Type-A 接口的稳定性 |
-| GPIO | 启用 | 待测试 | RK3588 pinconf 位宽与 SMT 寄存器已修正，40-Pin 扩展接口尚未验证 |
-| cpufreq | 启用 | 正常 | policy0 到 policy6 均可切换 |
-
-### 硬件功能
-
-| 功能模块 | 配置状态 | 实际验证状态 | 待办事项与备注 |
-| :--- | :--- | :--- | :--- |
-| HDMI/DP | 启用 | 正常 | HDMI 可以正常显示，Logo 可以正常显示 |
-| Type-C | 启用 | 待测试 | DP 输出和 OTG 模式的切换功能尚未验证 |
-| 音频 (ES8388) | 启用 | 待测试 | Codec 驱动已加载，I2C 通信正常，音频输出与输入功能需在操作系统中测试 |
-| Fan (PWM) | 启用 | 待测试 | ACPI 温控已实现：42/55/60/65 摄氏度对应 39/59/78/100% 占空比，95 摄氏度关机，需在操作系统中实测 |
+- **Ethernet 1Gbps 链路稳定性**：`100Mbps/Full` 下实测接收 `925 MB` 零丢包（约 `11.8 MB/s`），但当前环境下 `1Gbps` 链路存在高频上下线震荡，尚待进一步排查网线、对端端口及 DTB / PHY 配置因素。
+- **未专项验证的板载外设**：40-Pin GPIO 扩展接口、Type-C DP/OTG 切换及 ES8388 音频输入输出未在本仓库做全量专项回归测试（进入 Linux 后主要取决于所用内核与设备树）。
 
 ### 已知残留问题
 
@@ -202,7 +198,7 @@ Creating Comm Object failed!
 
 启用后启动页会显示 Mass Storage (F5)。该功能默认关闭，尚未纳入常规验证。
 
-## 更新历史
+## 重大更新历史
 
 ### 2026/11/12
 
