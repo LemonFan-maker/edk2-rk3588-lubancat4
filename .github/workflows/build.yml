@@ -15,12 +15,38 @@ on:
       build-configs:
         type: string
         required: true
+      open-tfa:
+        type: string
+        required: false
+        default: '0'
   workflow_dispatch:
+    inputs:
+      build-configs:
+        description: 'Build configurations (JSON list items, e.g. "Debug", "Release")'
+        type: string
+        required: false
+        default: '"Debug", "Release"'
+      open-tfa:
+        description: 'Use open-source TF-A submodule (0 or 1)'
+        type: choice
+        required: false
+        default: '0'
+        options:
+          - '0'
+          - '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         PLATFORM:
           - lbc-4
@@ -36,54 +62,83 @@ jobs:
         run: |
           sudo apt-get update && \
           sudo apt-get install -y \
-          acpica-tools \
-          binutils-aarch64-linux-gnu \
-          build-essential \
-          device-tree-compiler \
-          gettext \
-          git \
-          gcc-aarch64-linux-gnu \
-          libc6-dev-arm64-cross \
-          python3 \
-          python3-pyelftools \
-          uuid-dev
+            acpica-tools \
+            binutils-aarch64-linux-gnu \
+            build-essential \
+            device-tree-compiler \
+            gettext \
+            git \
+            gcc-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
+            python3 \
+            python3-pyelftools \
+            uuid-dev
 
       - name: Get version tag
         id: get_version_tag
         shell: bash
-        run: echo "version=$(git describe --tags --always)" >> $GITHUB_OUTPUT
+        run: |
+          if [ -f .git/shallow ]; then
+            git fetch --recurse-submodules=no --tags --unshallow
+          else
+            git fetch --recurse-submodules=no --tags
+          fi
+          echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Secure Boot default keys
+        shell: bash
         run: |
-          mkdir keys
-          # We don't really need a usable PK, so just generate a public key for it and discard the private key
+          mkdir -p keys
           openssl req -new -x509 -newkey rsa:2048 -subj "/CN=Rockchip Platform Key/" -keyout /dev/null -outform DER -out keys/pk.cer -days 7300 -nodes -sha256
-          curl -L https://go.microsoft.com/fwlink/?LinkId=321185 -o keys/ms_kek.cer
-          curl -L https://go.microsoft.com/fwlink/?linkid=321192 -o keys/ms_db1.cer
-          curl -L https://go.microsoft.com/fwlink/?linkid=321194 -o keys/ms_db2.cer
-          curl -L https://uefi.org/sites/default/files/resources/dbxupdate_arm64.bin -o keys/arm64_dbx.bin
+          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?LinkId=321185 -o keys/ms_kek.cer
+          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?linkid=321192 -o keys/ms_db1.cer
+          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?linkid=321194 -o keys/ms_db2.cer
+          curl -fsSL --retry 3 --retry-delay 5 https://uefi.org/sites/default/files/resources/dbxupdate_arm64.bin -o keys/arm64_dbx.bin
 
       - name: Build platform
         shell: bash
+        env:
+          PLATFORM: ${{ matrix.PLATFORM }}
+          CONFIGURATION: ${{ matrix.CONFIGURATION }}
+          VERSION: ${{ steps.get_version_tag.outputs.version }}
+          OPEN_TFA: ${{ inputs.open-tfa || '0' }}
         run: |
-          export EDK2_SECUREBOOT_FLAGS=" \
-              -D DEFAULT_KEYS=TRUE \
-              -D PK_DEFAULT_FILE=keys/pk.cer \
-              -D KEK_DEFAULT_FILE1=keys/ms_kek.cer \
-              -D DB_DEFAULT_FILE1=keys/ms_db1.cer \
-              -D DB_DEFAULT_FILE2=keys/ms_db2.cer \
-              -D DBX_DEFAULT_FILE1=keys/arm64_dbx.bin \
-              -D SECURE_BOOT_ENABLE=TRUE"
+          set -euo pipefail
+          EDK2_BUILD_FLAGS=" \
+            -D DEFAULT_KEYS=TRUE \
+            -D PK_DEFAULT_FILE=keys/pk.cer \
+            -D KEK_DEFAULT_FILE1=keys/ms_kek.cer \
+            -D DB_DEFAULT_FILE1=keys/ms_db1.cer \
+            -D DB_DEFAULT_FILE2=keys/ms_db2.cer \
+            -D DBX_DEFAULT_FILE1=keys/arm64_dbx.bin \
+            -D SECURE_BOOT_ENABLE=TRUE"
 
-          export EDK2_BUILD_FLAGS=" \
-              ${EDK2_SECUREBOOT_FLAGS}"
+          ./build.sh \
+            --device "$PLATFORM" \
+            --release "$CONFIGURATION" \
+            --open-tfa "$OPEN_TFA" \
+            --outdir out \
+            --edk2-flags "$EDK2_BUILD_FLAGS"
 
-          ./build.sh --device ${{matrix.PLATFORM}} --release ${{matrix.CONFIGURATION}} --edk2-flags "${EDK2_BUILD_FLAGS}"
-          mv RK3588_NOR_FLASH.img ${{matrix.PLATFORM}}_UEFI_${{matrix.CONFIGURATION}}_${{steps.get_version_tag.outputs.version}}.img
+          for f in RK3588_NOR_FLASH.img "${PLATFORM}_EFI.itb" idblock.bin MiniLoaderAll.bin; do
+            test -s "out/$f"
+          done
+          # Stop well before 0x7C0000 so wl 0x800 never overlaps NVRAM.
+          itb_size="$(stat -c%s "out/${PLATFORM}_EFI.itb")"
+          test "$itb_size" -lt $((0x6C0000))
+          test "$(fdtget "out/${PLATFORM}_EFI.itb" /images/edk2 os)" = "U-Boot"
+          test "$(fdtget "out/${PLATFORM}_EFI.itb" /images/optee os)" = "op-tee"
+
+          mkdir -p dist
+          cp "out/RK3588_NOR_FLASH.img" "dist/${PLATFORM}_UEFI_${CONFIGURATION}_${VERSION}.img"
+          cp "out/${PLATFORM}_EFI.itb" "dist/${PLATFORM}_EFI_${CONFIGURATION}_${VERSION}.itb"
+          cp "out/idblock.bin" "dist/idblock.bin"
+          cp "out/MiniLoaderAll.bin" "dist/MiniLoaderAll.bin"
+          (cd dist && sha256sum * > "SHA256SUMS_${CONFIGURATION}.txt")
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{matrix.PLATFORM}} UEFI ${{matrix.CONFIGURATION}} image
-          path: ./*.img
+          name: ${{ matrix.PLATFORM }}-UEFI-${{ matrix.CONFIGURATION }}
+          path: dist/*
           if-no-files-found: error
