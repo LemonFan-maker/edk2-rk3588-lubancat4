@@ -79,9 +79,9 @@ jobs:
         shell: bash
         run: |
           if [ -f .git/shallow ]; then
-            git fetch --recurse-submodules=no --tags --unshallow
+            git fetch --recurse-submodules=no --tags --force --unshallow
           else
-            git fetch --recurse-submodules=no --tags
+            git fetch --recurse-submodules=no --tags --force
           fi
           echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
 
