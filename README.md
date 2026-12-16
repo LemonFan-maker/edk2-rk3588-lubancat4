@@ -102,8 +102,8 @@ MiniLoaderAll.bin      # USB MaskROM Loader（仅在 x86_64 主机上自动生�
 
 | 模式 | 适用内核 | 说明 |
 | :--- | :--- | :--- |
-| Vendor | Rockchip SDK 6.1 | 保留 rockchip-amp、rpmsg 共享内存、rknpu、rkvdec、rkisp 等厂商节点 |
-| Mainline | 上游 6.10 及以上 | 默认模式，使用上游节点命名与 PCIe Wi-Fi 配置 |
+| Vendor | Rockchip SDK 6.1 | 保留 rknpu、rkvdec、rkvenc、rkisp 及 HDMI0/DP0 等厂商节点（已补齐 `rkvenc` 电源轨） |
+| Mainline | 上游 6.10 及以上 | 默认模式，含上游节点命名、`rgmii-id`、USB-C PD/DP、NPU、PWM 风扇与 PCIe Wi-Fi 配置 |
 
 切换方法：启动时按 ESC 或 F2 进入 UEFI Setup，依次进入 ACPI / Device Tree、Device Tree Configuration、Compatibility Mode。Config Table Mode 需要包含 Device Tree，默认值为 Both。该选项带 RESET_REQUIRED 标记，修改后需要重启生效。
 
