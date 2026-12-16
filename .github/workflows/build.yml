@@ -88,12 +88,18 @@ jobs:
       - name: Set up Secure Boot default keys
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p keys
           openssl req -new -x509 -newkey rsa:2048 -subj "/CN=Rockchip Platform Key/" -keyout /dev/null -outform DER -out keys/pk.cer -days 7300 -nodes -sha256
-          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?LinkId=321185 -o keys/ms_kek.cer
-          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?linkid=321192 -o keys/ms_db1.cer
-          curl -fsSL --retry 3 --retry-delay 5 https://go.microsoft.com/fwlink/?linkid=321194 -o keys/ms_db2.cer
-          curl -fsSL --retry 3 --retry-delay 5 https://uefi.org/sites/default/files/resources/dbxupdate_arm64.bin -o keys/arm64_dbx.bin
+          SB_BASE="https://raw.githubusercontent.com/microsoft/secureboot_objects/main"
+          curl -fsSL --retry 3 --retry-delay 5 "${SB_BASE}/PreSignedObjects/KEK/Certificates/MicCorKEKCA2011_2011-06-24.der" -o keys/ms_kek.cer
+          curl -fsSL --retry 3 --retry-delay 5 "${SB_BASE}/PreSignedObjects/DB/Certificates/MicWinProPCA2011_2011-10-19.der" -o keys/ms_db1.cer
+          curl -fsSL --retry 3 --retry-delay 5 "${SB_BASE}/PreSignedObjects/DB/Certificates/MicCorUEFCA2011_2011-06-27.der" -o keys/ms_db2.cer
+          curl -fsSL --retry 3 --retry-delay 5 "${SB_BASE}/PostSignedObjects/DBX/arm64/DBXUpdate.bin" -o keys/arm64_dbx.bin
+          for cert in keys/pk.cer keys/ms_kek.cer keys/ms_db1.cer keys/ms_db2.cer; do
+            openssl x509 -inform DER -in "$cert" -noout
+          done
+          test -s keys/arm64_dbx.bin
 
       - name: Build platform
         shell: bash
